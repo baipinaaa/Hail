@@ -1,0 +1,48 @@
+name: Probe4
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v1.11.0'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Java JDK
+        uses: actions/setup-java@v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build with Gradle
+        run: |
+          touch signing.properties
+          echo storeFile=../keystore.jks >> signing.properties
+          echo storePassword=${{ secrets.KEYSTORE_PASSWORD }} >> signing.properties
+          echo keyAlias=${{ secrets.KEYSTORE_ALIAS }} >> signing.properties
+          echo keyPassword=${{ secrets.KEYSTORE_ALIAS_PASSWORD }} >> signing.properties
+          echo ${{ secrets.KEYSTORE }} | base64 --decode > keystore.jks
+          ./gradlew :app:assembleRelease --no-daemon
+          echo "filename=$(jq -r '.elements[0].outputFile' app/build/outputs/apk/release/output-metadata.json)" >> $GITHUB_ENV
+
+      - name: Echo
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: echo "would publish $TAG ${{ env.filename }}"

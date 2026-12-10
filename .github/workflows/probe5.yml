@@ -1,0 +1,49 @@
+name: Probe5
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v1.11.0'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Java JDK
+        uses: actions/setup-java@v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: EchoBuild
+        run: echo build-skipped
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          notes="${NOTES:-Build from $GITHUB_SHA}"
+          if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
+            gh release create "$TAG" "app/build/outputs/apk/release/${{ env.filename }}" \
+              --verify-tag --title "$TAG" --notes "$notes"
+          else
+            gh release create "$TAG" "app/build/outputs/apk/release/${{ env.filename }}" \
+              --target "$GITHUB_SHA" --title "$TAG" --notes "$notes"
+          fi
