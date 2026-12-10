@@ -1,27 +1,36 @@
-name: Android CI
+name: Build Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v1.11.0'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes'
+        required: false
+        type: string
   push:
-    branches:
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'fastlane/**'
-      - '.github/**'
-      - '!.github/workflows/android.yml'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
-    if: ${{ !startsWith(github.event.head_commit.message, '[skip ci]') && github.repository_owner == 'aistra0528' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
+
       - name: Setup Java JDK
         uses: actions/setup-java@v5.7.0
         with:
           distribution: 'temurin'
           java-version: '21'
+
       - name: Build with Gradle
         run: |
           touch signing.properties
@@ -30,11 +39,20 @@ jobs:
           echo keyAlias=${{ secrets.KEYSTORE_ALIAS }} >> signing.properties
           echo keyPassword=${{ secrets.KEYSTORE_ALIAS_PASSWORD }} >> signing.properties
           echo ${{ secrets.KEYSTORE }} | base64 --decode > keystore.jks
-          ./gradlew assembleRelease
-          echo "filename=$(jq -r '.elements.[0].outputFile' app/build/outputs/apk/release/output-metadata.json)" >> $GITHUB_ENV
-      - name: Upload a Build Artifact
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: ${{ env.filename }}
-          path: app/build/outputs/apk/release/${{ env.filename }}
-          archive: false
+          ./gradlew :app:assembleRelease --no-daemon
+          echo "filename=$(jq -r '.elements[0].outputFile' app/build/outputs/apk/release/output-metadata.json)" >> $GITHUB_ENV
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          notes="${NOTES:-Build from $GITHUB_SHA}"
+          if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
+            gh release create "$TAG" "app/build/outputs/apk/release/${{ env.filename }}" \
+              --verify-tag --title "$TAG" --notes "$notes"
+          else
+            gh release create "$TAG" "app/build/outputs/apk/release/${{ env.filename }}" \
+              --target "$GITHUB_SHA" --title "$TAG" --notes "$notes"
+          fi

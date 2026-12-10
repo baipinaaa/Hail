@@ -1,10 +1,15 @@
 package com.aistra.hail.utils
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.content.getSystemService
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -14,27 +19,94 @@ import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
 import me.zhanghai.android.appiconloader.AppIconLoader
+import kotlin.math.roundToInt
 
 object HShortcuts {
-    private val iconLoader by lazy {
-        AppIconLoader(
-            app.resources.getDimensionPixelSize(R.dimen.app_icon_size),
-            HailData.synthesizeAdaptiveIcons,
-            app
-        )
+    // Adaptive icons are designed on a 108dp canvas, and the launcher displays shortcut icons at
+    // this size too. Generating smaller bitmaps makes them upscaled and blurred on the home screen.
+    private const val ICON_SIZE = 108
+
+    private var iconLoader: AppIconLoader? = null
+    private var iconLoaderShrinkNonAdaptiveIcons = false
+
+    private fun getIconLoader(): AppIconLoader {
+        val shrinkNonAdaptiveIcons = HailData.synthesizeAdaptiveIcons
+        var loader = iconLoader
+        if (loader == null || iconLoaderShrinkNonAdaptiveIcons != shrinkNonAdaptiveIcons) {
+            loader = AppIconLoader(getIconSize(), shrinkNonAdaptiveIcons, app)
+            iconLoader = loader
+            iconLoaderShrinkNonAdaptiveIcons = shrinkNonAdaptiveIcons
+        }
+        return loader
+    }
+
+    private fun getIconSize(): Int {
+        val size = (ICON_SIZE * app.resources.displayMetrics.density).roundToInt()
+        if (!HTarget.Q) return size
+        val shortcutManager = app.getSystemService<ShortcutManager>() ?: return size
+        val maxSize = minOf(shortcutManager.iconMaxWidth, shortcutManager.iconMaxHeight)
+        return if (maxSize > 0) minOf(size, maxSize) else size
+    }
+
+    /**
+     * Shortcut icons are passed to the launcher as adaptive icon bitmaps, so the launcher only
+     * applies its shape mask to them instead of wrapping them in a white plate and shrinking them
+     * again, which is the legacy icon treatment.
+     */
+    private fun createIcon(bitmap: Bitmap): IconCompat =
+        if (HTarget.O) IconCompat.createWithAdaptiveBitmap(bitmap)
+        else IconCompat.createWithBitmap(bitmap)
+
+    private fun createIcon(drawable: Drawable): IconCompat = createIcon(renderDrawable(drawable))
+
+    private fun loadAppIcon(applicationInfo: ApplicationInfo): IconCompat {
+        val bitmap = IconPack.loadIcon(applicationInfo.packageName)
+            ?: return createIcon(getIconLoader().loadIcon(applicationInfo))
+        return createIcon(fitBitmap(bitmap))
+    }
+
+    private fun fitBitmap(source: Bitmap, size: Int = getIconSize()): Bitmap {
+        if (source.width == size && source.height == size) return source
+        val bounds = fitBounds(source.width, source.height, size)
+        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).drawBitmap(
+                source, null, bounds, Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+        }
+    }
+
+    private fun renderDrawable(drawable: Drawable, size: Int = getIconSize()): Bitmap {
+        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: size
+        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: size
+        val bounds = fitBounds(width, height, size)
+        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
+            drawable.setBounds(
+                bounds.left.roundToInt(),
+                bounds.top.roundToInt(),
+                bounds.right.roundToInt(),
+                bounds.bottom.roundToInt()
+            )
+            drawable.draw(Canvas(it))
+        }
+    }
+
+    private fun fitBounds(width: Int, height: Int, size: Int): RectF {
+        val scale = size.toFloat() / maxOf(width, height)
+        val fittedWidth = width * scale
+        val fittedHeight = height * scale
+        val left = (size - fittedWidth) / 2f
+        val top = (size - fittedHeight) / 2f
+        return RectF(left, top, left + fittedWidth, top + fittedHeight)
     }
 
     fun addPinShortcut(icon: Drawable, id: String, label: CharSequence, intent: Intent) {
-        addPinShortcut(getDrawableIcon(icon), id, label, intent)
+        addPinShortcut(createIcon(icon), id, label, intent)
     }
 
     fun addPinShortcut(appInfo: AppInfo, id: String, label: CharSequence, intent: Intent) {
-        appInfo.applicationInfo?.let {
-            val icon = IconPack.loadIcon(it.packageName) ?: iconLoader.loadIcon(it)
-            addPinShortcut(IconCompat.createWithBitmap(icon), id, label, intent)
-        } ?: run {
-            addPinShortcut(app.packageManager.defaultActivityIcon, id, label, intent)
-        }
+        val icon = appInfo.applicationInfo?.let { loadAppIcon(it) }
+            ?: createIcon(app.packageManager.defaultActivityIcon)
+        addPinShortcut(icon, id, label, intent)
     }
 
     private fun addPinShortcut(icon: IconCompat, id: String, label: CharSequence, intent: Intent) {
@@ -53,11 +125,10 @@ object HShortcuts {
         val applicationInfo = HPackages.getApplicationInfoOrNull(packageName)
         val shortcut =
             ShortcutInfoCompat.Builder(app, packageName.hashCode().toString()) // Make id different from pin
-                .setIcon(IconCompat.createWithBitmap(applicationInfo?.let {
-                    IconPack.loadIcon(it.packageName) ?: iconLoader.loadIcon(it)
-                } ?: getBitmapFromDrawable(
-                    app.packageManager.defaultActivityIcon
-                ))).setShortLabel(
+                .setIcon(
+                    applicationInfo?.let { loadAppIcon(it) }
+                        ?: createIcon(app.packageManager.defaultActivityIcon)
+                ).setShortLabel(
                     applicationInfo?.loadLabel(app.packageManager) ?: packageName
                 ).setIntent(HailApi.getIntentForPackage(HailApi.ACTION_LAUNCH, packageName)).build()
         ShortcutManagerCompat.pushDynamicShortcut(app, shortcut)
@@ -86,7 +157,7 @@ object HShortcuts {
             else -> R.string.action_unfreeze_all
         }
         val shortcut = ShortcutInfoCompat.Builder(app, id).setIcon(
-            getDrawableIcon(
+            createIcon(
                 AppCompatResources.getDrawable(
                     app, icon
                 )!!
@@ -97,17 +168,5 @@ object HShortcuts {
 
     fun removeAllDynamicShortcuts() {
         ShortcutManagerCompat.removeAllDynamicShortcuts(app)
-    }
-
-    private fun getDrawableIcon(drawable: Drawable): IconCompat =
-        IconCompat.createWithBitmap(getBitmapFromDrawable(drawable))
-
-    private fun getBitmapFromDrawable(drawable: Drawable): Bitmap = Bitmap.createBitmap(
-        drawable.intrinsicWidth, drawable.intrinsicHeight, Bitmap.Config.ARGB_8888
-    ).also {
-        with(Canvas(it)) {
-            drawable.setBounds(0, 0, width, height)
-            drawable.draw(this)
-        }
     }
 }

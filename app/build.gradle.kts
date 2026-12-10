@@ -18,7 +18,9 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistra.hail"
+        // Keep this build installable alongside the official one, as it is signed with a
+        // different key and cannot replace it.
+        applicationId = "com.aistra.hail.baipina"
         minSdk = 23
         targetSdk = 36
         versionCode = 35
