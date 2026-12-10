@@ -5,8 +5,9 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
+import android.os.Build
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.getSystemService
@@ -27,15 +28,15 @@ object HShortcuts {
     private const val ICON_SIZE = 108
 
     private var iconLoader: AppIconLoader? = null
-    private var iconLoaderShrinkNonAdaptiveIcons = false
+    private var iconLoaderSynthesizeAdaptiveIcons = false
 
     private fun getIconLoader(): AppIconLoader {
-        val shrinkNonAdaptiveIcons = HailData.synthesizeAdaptiveIcons
+        val synthesizeAdaptiveIcons = HailData.synthesizeAdaptiveIcons
         var loader = iconLoader
-        if (loader == null || iconLoaderShrinkNonAdaptiveIcons != shrinkNonAdaptiveIcons) {
-            loader = AppIconLoader(getIconSize(), shrinkNonAdaptiveIcons, app)
+        if (loader == null || iconLoaderSynthesizeAdaptiveIcons != synthesizeAdaptiveIcons) {
+            loader = AppIconLoader(getIconSize(), synthesizeAdaptiveIcons, app)
             iconLoader = loader
-            iconLoaderShrinkNonAdaptiveIcons = shrinkNonAdaptiveIcons
+            iconLoaderSynthesizeAdaptiveIcons = synthesizeAdaptiveIcons
         }
         return loader
     }
@@ -49,54 +50,56 @@ object HShortcuts {
     }
 
     /**
-     * Shortcut icons are passed to the launcher as adaptive icon bitmaps, so the launcher only
-     * applies its shape mask to them instead of wrapping them in a white plate and shrinking them
-     * again, which is the legacy icon treatment.
+     * Shortcut icons are handed over as adaptive icon bitmaps, so the launcher only applies its
+     * shape mask to them instead of wrapping them in a white plate and shrinking them like legacy
+     * icons.
+     *
+     * The launcher treats the bitmap as the foreground layer of an adaptive icon, and it draws that
+     * layer 1.5x (108dp / 72dp) before masking it. So the bitmap must contain the foreground content
+     * itself: an adaptive icon drawn without its own mask, or a legacy icon confined to the safe
+     * zone. Drawing a masked 108dp icon here would be scaled up again and cut off at the edges.
      */
     private fun createIcon(bitmap: Bitmap): IconCompat =
         if (HTarget.O) IconCompat.createWithAdaptiveBitmap(bitmap)
         else IconCompat.createWithBitmap(bitmap)
 
-    private fun createIcon(drawable: Drawable): IconCompat = createIcon(renderDrawable(drawable))
+    private fun createIcon(drawable: Drawable): IconCompat = createIcon(renderIcon(drawable))
 
     private fun loadAppIcon(applicationInfo: ApplicationInfo): IconCompat {
-        val bitmap = IconPack.loadIcon(applicationInfo.packageName)
-            ?: return createIcon(getIconLoader().loadIcon(applicationInfo))
-        return createIcon(fitBitmap(bitmap))
-    }
-
-    private fun fitBitmap(source: Bitmap, size: Int = getIconSize()): Bitmap {
-        if (source.width == size && source.height == size) return source
-        val bounds = fitBounds(source.width, source.height, size)
-        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
-            Canvas(it).drawBitmap(
-                source, null, bounds, Paint(Paint.FILTER_BITMAP_FLAG)
-            )
+        IconPack.loadIcon(applicationInfo.packageName)?.let {
+            return createIcon(BitmapDrawable(app.resources, it))
         }
-    }
-
-    private fun renderDrawable(drawable: Drawable, size: Int = getIconSize()): Bitmap {
-        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: size
-        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: size
-        val bounds = fitBounds(width, height, size)
-        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
-            drawable.setBounds(
-                bounds.left.roundToInt(),
-                bounds.top.roundToInt(),
-                bounds.right.roundToInt(),
-                bounds.bottom.roundToInt()
-            )
-            drawable.draw(Canvas(it))
+        // Prefer the system icon, it is the exact adaptive icon the launcher itself draws.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { applicationInfo.loadIcon(app.packageManager) }
+                .getOrNull()
+                ?.takeIf { it is AdaptiveIconDrawable }
+                ?.let { return createIcon(it) }
         }
+        return createIcon(getIconLoader().loadIcon(applicationInfo))
     }
 
-    private fun fitBounds(width: Int, height: Int, size: Int): RectF {
-        val scale = size.toFloat() / maxOf(width, height)
-        val fittedWidth = width * scale
-        val fittedHeight = height * scale
-        val left = (size - fittedWidth) / 2f
-        val top = (size - fittedHeight) / 2f
-        return RectF(left, top, left + fittedWidth, top + fittedHeight)
+    private fun renderIcon(drawable: Drawable, size: Int = getIconSize()): Bitmap {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable) {
+            // Draw both layers unmasked at full canvas: the layer content already respects the
+            // 72dp safe zone, so the launcher can scale and mask it exactly like the app icon.
+            drawFull(drawable.background, canvas, size)
+            drawFull(drawable.foreground, canvas, size)
+        } else {
+            // Legacy icon, its content fills its own bounds, so shrink it into the safe zone.
+            val inset = (size / 6f).roundToInt()
+            drawable.setBounds(inset, inset, size - inset, size - inset)
+            drawable.draw(canvas)
+        }
+        return bitmap
+    }
+
+    private fun drawFull(drawable: Drawable?, canvas: Canvas, size: Int) {
+        if (drawable == null) return
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
     }
 
     fun addPinShortcut(icon: Drawable, id: String, label: CharSequence, intent: Intent) {
