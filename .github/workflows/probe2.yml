@@ -1,0 +1,27 @@
+name: Probe2
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes'
+        required: false
+        type: string
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - name: Echo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="${NOTES:-Build from $GITHUB_SHA}"
+          echo "tag=$TAG notes=$notes"
