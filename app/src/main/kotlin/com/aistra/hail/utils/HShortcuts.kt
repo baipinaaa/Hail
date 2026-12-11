@@ -54,10 +54,10 @@ object HShortcuts {
      * shape mask to them instead of wrapping them in a white plate and shrinking them like legacy
      * icons.
      *
-     * The launcher treats the bitmap as the foreground layer of an adaptive icon, and it draws that
-     * layer 1.5x (108dp / 72dp) before masking it. So the bitmap must contain the foreground content
-     * itself: an adaptive icon drawn without its own mask, or a legacy icon confined to the safe
-     * zone. Drawing a masked 108dp icon here would be scaled up again and cut off at the edges.
+     * The bitmap is used as the foreground layer of an adaptive icon, and only its central 72dp
+     * (out of 108dp) survives the mask: the outer 18dp on each side is cropped. So the bitmap must
+     * contain foreground content only: an adaptive icon drawn without its own mask, or a legacy
+     * icon shrunk into the safe zone. A finished, masked 108dp icon would lose its edges here.
      */
     private fun createIcon(bitmap: Bitmap): IconCompat =
         if (HTarget.O) IconCompat.createWithAdaptiveBitmap(bitmap)
@@ -69,14 +69,18 @@ object HShortcuts {
         IconPack.loadIcon(applicationInfo.packageName)?.let {
             return createIcon(BitmapDrawable(app.resources, it))
         }
-        // Prefer the system icon, it is the exact adaptive icon the launcher itself draws.
+        // Prefer the system icon, it is the exact icon the launcher itself draws. Adaptive icons
+        // keep their own safe zone, legacy icons are shrunk into it by renderIcon.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { applicationInfo.loadIcon(app.packageManager) }
                 .getOrNull()
-                ?.takeIf { it is AdaptiveIconDrawable }
                 ?.let { return createIcon(it) }
         }
-        return createIcon(getIconLoader().loadIcon(applicationInfo))
+        // AppIconLoader returns an icon that already fills the whole bitmap, so treat it as a
+        // legacy icon and let renderIcon confine it to the safe zone.
+        return createIcon(
+            BitmapDrawable(app.resources, getIconLoader().loadIcon(applicationInfo))
+        )
     }
 
     private fun renderIcon(drawable: Drawable, size: Int = getIconSize()): Bitmap {
@@ -84,7 +88,7 @@ object HShortcuts {
         val canvas = Canvas(bitmap)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable) {
             // Draw both layers unmasked at full canvas: the layer content already respects the
-            // 72dp safe zone, so the launcher can scale and mask it exactly like the app icon.
+            // 72dp safe zone, so the launcher can crop and mask it exactly like the app icon.
             drawFull(drawable.background, canvas, size)
             drawFull(drawable.foreground, canvas, size)
         } else {
